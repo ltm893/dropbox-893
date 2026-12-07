@@ -20,6 +20,17 @@ export interface DropboxConfig {
   publicSlideshowPrefix?: string;
   /** Top-level shared folders that cannot be removed (empty allowed). Default: Music/, Photos/, Videos/ */
   reservedSharedPrefixes?: string[];
+  /**
+   * Power BI embed token for the Pumps page. Omit it, or leave clientSecret
+   * blank, and this stack does not create GET /pumps/embed.
+   */
+  pumpsEmbed?: {
+    tenantId: string;
+    clientId: string;
+    clientSecret: string;
+    workspaceId: string;
+    reportId: string;
+  };
 }
 
 export interface DropboxStackProps extends cdk.StackProps {
@@ -251,6 +262,36 @@ export class DropboxStack extends cdk.Stack {
     const demosIntegration = new apigateway.LambdaIntegration(demosLambda);
     demos.addMethod("GET", demosIntegration);
     demos.addMethod("POST", demosIntegration, authOptions);
+
+    // ── Pumps report embed. Same Cognito authorizer. Secret stays in config.ts.
+    const pumps = config.pumpsEmbed;
+    const pumpsValues = [
+      pumps?.tenantId,
+      pumps?.clientId,
+      pumps?.clientSecret,
+      pumps?.workspaceId,
+      pumps?.reportId,
+    ];
+    if (pumpsValues.every((value) => String(value ?? "").trim())) {
+      const pumpsEmbedLambda = new lambda.Function(this, "PumpsEmbed", {
+        runtime: lambda.Runtime.NODEJS_20_X,
+        handler: "handler.handler",
+        code:    lambda.Code.fromAsset(path.join(__dirname, "../lambda/pumpsEmbed")),
+        environment: {
+          PBI_TENANT_ID:     pumps!.tenantId.trim(),
+          PBI_CLIENT_ID:     pumps!.clientId.trim(),
+          PBI_CLIENT_SECRET: pumps!.clientSecret,
+          PBI_WORKSPACE_ID:  pumps!.workspaceId.trim(),
+          PBI_REPORT_ID:     pumps!.reportId.trim(),
+        },
+        timeout: cdk.Duration.seconds(20),
+      });
+      const pumpsEmbed = api.root.addResource("pumps").addResource("embed");
+      pumpsEmbed.addMethod("GET", new apigateway.LambdaIntegration(pumpsEmbedLambda), authOptions);
+      new cdk.CfnOutput(this, "PumpsEmbedApiUrl", {
+        value: `${api.url}pumps/embed`,
+      });
+    }
 
     // ── Slideshow routes (no auth — public) ───────────────────────────────────
     const albums = api.root.addResource("albums");
