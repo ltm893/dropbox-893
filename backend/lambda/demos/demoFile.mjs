@@ -1,4 +1,6 @@
 export const DEMO_PREFIX = "demos/";
+export const DEMO_TITLES_KEY = "demos/_titles.json";
+export const DEMO_TITLE_MAX = 80;
 const IMAGE_PDF_MAX = 30 * 1024 * 1024;
 const MP4_MAX = 200 * 1024 * 1024;
 
@@ -88,6 +90,110 @@ export function publicDemoUrl(bucket, region, key) {
   return `https://${bucket}.s3.${region}.amazonaws.com/${legacyVirtualHostKey}`;
 }
 
+export function demoTitle(value) {
+  const cleaned = String(value ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
+  return cleaned.slice(0, DEMO_TITLE_MAX);
+}
+
+export function demoOwnerId(value) {
+  const id = String(value || "").trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return "";
+  return id.toLowerCase();
+}
+
+export function readDemoMeta(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text || "");
+  } catch {
+    parsed = {};
+  }
+  const rawTitles = parsed?.titles && typeof parsed.titles === "object" && !Array.isArray(parsed.titles)
+    ? parsed.titles
+    : {};
+  const rawOwners = parsed?.owners && typeof parsed.owners === "object" && !Array.isArray(parsed.owners)
+    ? parsed.owners
+    : {};
+  const titles = {};
+  const owners = {};
+  for (const [key, value] of Object.entries(rawTitles)) {
+    if (!demoViewFromKey("bucket", "us-east-1", key, 0, "")) continue;
+    const title = demoTitle(value);
+    if (title) titles[key] = title;
+  }
+  for (const [key, value] of Object.entries(rawOwners)) {
+    if (!demoViewFromKey("bucket", "us-east-1", key, 0, "")) continue;
+    const owner = demoOwnerId(value);
+    if (owner) owners[key] = owner;
+  }
+  return { titles, owners };
+}
+
+export function titleMapWith(titles, key, title) {
+  const next = { ...(titles || {}) };
+  if (title) next[key] = title;
+  else delete next[key];
+  return next;
+}
+
+export function ownersWith(owners, key, userId) {
+  const owner = demoOwnerId(userId);
+  if (!owner || !demoViewFromKey("bucket", "us-east-1", key, 0, "")) return { ...(owners || {}) };
+  const next = { ...(owners || {}) };
+  if (!next[key]) next[key] = owner;
+  return next;
+}
+
+export function demoNameTaken(names, filename) {
+  const next = String(filename || "").toLowerCase();
+  if (!next) return false;
+  return (names || []).some((name) => String(name || "").toLowerCase() === next);
+}
+
+export function duplicateDemoMessage(filename) {
+  return `A demo named ${filename} is already in the list.`;
+}
+
+function ownedDemo(key, owners, userId, signedOut, forbidden) {
+  if (!demoViewFromKey("bucket", "us-east-1", key, 0, "")) {
+    return { ok: false, status: 400, error: "That demo is not in the list." };
+  }
+  const user = demoOwnerId(userId);
+  if (!user) return { ok: false, status: 401, error: signedOut };
+  if (demoOwnerId(owners?.[key]) !== user) return { ok: false, status: 403, error: forbidden };
+  return { ok: true, key };
+}
+
+export function planDemoTitle(body, owners, userId) {
+  const decision = ownedDemo(
+    String(body?.key || ""),
+    owners,
+    userId,
+    "Sign in to name a demo.",
+    "You can only name a demo you added.",
+  );
+  if (!decision.ok) return decision;
+  return { ...decision, title: demoTitle(body?.title) };
+}
+
+export function planDemoRemove(body, owners, userId) {
+  return ownedDemo(
+    String(body?.key || ""),
+    owners,
+    userId,
+    "Sign in to remove a demo.",
+    "You can only remove a demo you added.",
+  );
+}
+
+export function metaWithout(meta, key) {
+  const titles = { ...(meta?.titles || {}) };
+  const owners = { ...(meta?.owners || {}) };
+  delete titles[key];
+  delete owners[key];
+  return { titles, owners };
+}
+
 export function demoViewFromKey(bucket, region, key, size, lastModified) {
   const full = String(key || "");
   if (!full.startsWith(DEMO_PREFIX) || full.endsWith("/")) return null;
@@ -99,11 +205,14 @@ export function demoViewFromKey(bucket, region, key, size, lastModified) {
   if (!spec) return null;
   const when = lastModified ? new Date(lastModified).toISOString() : "";
   return {
+    key: full,
     filename,
     url: publicDemoUrl(bucket, region, full),
     contentType: spec.contentType,
     kind: spec.kind,
     size: Number(size) || 0,
     lastModified: when,
+    title: "",
+    owner: "",
   };
 }

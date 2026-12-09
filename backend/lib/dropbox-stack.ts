@@ -170,7 +170,7 @@ export class DropboxStack extends cdk.Stack {
       conditions: { StringLike: { "s3:prefix": ["demos/", "demos/*"] } },
     }));
     demosLambda.addToRolePolicy(new iam.PolicyStatement({
-      actions:   ["s3:PutObject", "s3:GetObject"],
+      actions:   ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
       resources: [`arn:aws:s3:::${config.publicBucket}/demos/*`],
     }));
 
@@ -257,11 +257,13 @@ export class DropboxStack extends cdk.Stack {
     sharedAlbumPhotos.addMethod("DELETE", sharedAlbumsIntegration, authOptions);
     sharedAlbumPhotos.addResource("{filename}").addMethod("DELETE", sharedAlbumsIntegration, authOptions);
 
-    // ── Public demos. GET is open. POST requires a signed-in DLIV user. ──────
+    // ── Public demos. GET is open. Changing the list requires a signed-in DLIV user.
     const demos = api.root.addResource("demos");
     const demosIntegration = new apigateway.LambdaIntegration(demosLambda);
     demos.addMethod("GET", demosIntegration);
     demos.addMethod("POST", demosIntegration, authOptions);
+    demos.addMethod("PATCH", demosIntegration, authOptions);
+    demos.addMethod("DELETE", demosIntegration, authOptions);
 
     // ── Pumps report embed. Same Cognito authorizer. Secret stays in config.ts.
     const pumps = config.pumpsEmbed;

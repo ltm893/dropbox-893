@@ -2,9 +2,24 @@
 console.log('Loading demos function');
 
 import { randomBytes } from "node:crypto";
-import { S3Client, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { DEMO_PREFIX, demoObjectKey, demoViewFromKey, planDemoUpload } from "./demoFile.mjs";
+import {
+  DEMO_PREFIX,
+  DEMO_TITLES_KEY,
+  demoNameTaken,
+  demoObjectKey,
+  demoOwnerId,
+  demoViewFromKey,
+  duplicateDemoMessage,
+  metaWithout,
+  ownersWith,
+  planDemoRemove,
+  planDemoTitle,
+  planDemoUpload,
+  readDemoMeta,
+  titleMapWith,
+} from "./demoFile.mjs";
 
 // A public bucket whose name contains a dot (dliv.com-2) has no virtual-host
 // TLS certificate. Path-style URLs match the host the browser can actually open.
@@ -16,6 +31,8 @@ export const handler = async (event) => {
   try {
     if (event.httpMethod === "GET") return await listDemos();
     if (event.httpMethod === "POST") return await createUpload(event);
+    if (event.httpMethod === "PATCH") return await saveTitle(event);
+    if (event.httpMethod === "DELETE") return await removeDemo(event);
     return respond(405, { error: "Method not allowed" });
   } catch (err) {
     console.error(err);
@@ -23,7 +40,7 @@ export const handler = async (event) => {
   }
 };
 
-async function listDemos() {
+async function listDemoObjects() {
   const demos = [];
   let token;
   do {
@@ -38,17 +55,100 @@ async function listDemos() {
     }
     token = page.IsTruncated ? page.NextContinuationToken : undefined;
   } while (token);
+  return demos;
+}
+
+async function listDemos() {
+  const meta = await loadMeta();
+  const demos = await listDemoObjects();
+  for (const view of demos) {
+    view.title = meta.titles[view.key] || "";
+    view.owner = meta.owners[view.key] || "";
+  }
   demos.sort((a, b) => String(b.lastModified).localeCompare(String(a.lastModified)));
   return respond(200, { demos });
 }
 
+async function saveTitle(event) {
+  const sub = demoOwnerId(event.requestContext?.authorizer?.claims?.sub);
+  if (!sub) return respond(401, { error: "Sign in to name a demo." });
+  const body = parseBody(event.body);
+  const key = String(body.key || "");
+  if (!demoViewFromKey(PUBLIC_BUCKET, REGION, key, 0, "")) {
+    return respond(400, { error: "That demo is not in the list." });
+  }
+  try {
+    await client.send(new HeadObjectCommand({ Bucket: PUBLIC_BUCKET, Key: key }));
+  } catch (err) {
+    if (isMissing(err)) return respond(404, { error: "That demo is not in the list." });
+    throw err;
+  }
+  const meta = await loadMeta();
+  const plan = planDemoTitle(body, meta.owners, sub);
+  if (!plan.ok) return respond(plan.status, { error: plan.error });
+  await writeMeta(titleMapWith(meta.titles, plan.key, plan.title), meta.owners);
+  return respond(200, { key: plan.key, title: plan.title });
+}
+
+async function removeDemo(event) {
+  const sub = demoOwnerId(event.requestContext?.authorizer?.claims?.sub);
+  if (!sub) return respond(401, { error: "Sign in to remove a demo." });
+  const body = parseBody(event.body);
+  const key = String(body.key || "");
+  if (!demoViewFromKey(PUBLIC_BUCKET, REGION, key, 0, "")) {
+    return respond(400, { error: "That demo is not in the list." });
+  }
+  try {
+    await client.send(new HeadObjectCommand({ Bucket: PUBLIC_BUCKET, Key: key }));
+  } catch (err) {
+    if (isMissing(err)) return respond(404, { error: "That demo is not in the list." });
+    throw err;
+  }
+  const meta = await loadMeta();
+  const plan = planDemoRemove(body, meta.owners, sub);
+  if (!plan.ok) return respond(plan.status, { error: plan.error });
+  await client.send(new DeleteObjectCommand({ Bucket: PUBLIC_BUCKET, Key: plan.key }));
+  const next = metaWithout(meta, plan.key);
+  await writeMeta(next.titles, next.owners);
+  return respond(200, { key: plan.key });
+}
+
+async function loadMeta() {
+  try {
+    const res = await client.send(new GetObjectCommand({ Bucket: PUBLIC_BUCKET, Key: DEMO_TITLES_KEY }));
+    return readDemoMeta(await res.Body.transformToString());
+  } catch (err) {
+    if (isMissing(err)) return { titles: {}, owners: {} };
+    throw err;
+  }
+}
+
+async function writeMeta(titles, owners) {
+  await client.send(new PutObjectCommand({
+    Bucket: PUBLIC_BUCKET,
+    Key: DEMO_TITLES_KEY,
+    Body: JSON.stringify({ titles, owners }),
+    ContentType: "application/json",
+  }));
+}
+
+function isMissing(err) {
+  return err?.name === "NotFound" || err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404;
+}
+
 async function createUpload(event) {
-  const sub = event.requestContext?.authorizer?.claims?.sub;
+  const sub = demoOwnerId(event.requestContext?.authorizer?.claims?.sub);
   if (!sub) return respond(401, { error: "Sign in to add a demo." });
   const body = parseBody(event.body);
   const plan = planDemoUpload(body);
   if (!plan.ok) return respond(400, { error: plan.error });
+  const existing = await listDemoObjects();
+  if (demoNameTaken(existing.map((view) => view.filename), plan.filename)) {
+    return respond(409, { error: duplicateDemoMessage(plan.filename) });
+  }
   const key = demoObjectKey(plan.filename, new Date(), randomBytes(4).toString("hex"));
+  const meta = await loadMeta();
+  await writeMeta(meta.titles, ownersWith(meta.owners, key, sub));
   const url = await getSignedUrl(client, new PutObjectCommand({
     Bucket: PUBLIC_BUCKET,
     Key: key,
