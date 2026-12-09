@@ -18,6 +18,7 @@ import {
   planDemoTitle,
   planDemoUpload,
   readDemoMeta,
+  repoMapWith,
   titleMapWith,
 } from "./demoFile.mjs";
 
@@ -64,6 +65,7 @@ async function listDemos() {
   for (const view of demos) {
     view.title = meta.titles[view.key] || "";
     view.owner = meta.owners[view.key] || "";
+    view.repo = meta.repos[view.key] || "";
   }
   demos.sort((a, b) => String(b.lastModified).localeCompare(String(a.lastModified)));
   return respond(200, { demos });
@@ -86,8 +88,9 @@ async function saveTitle(event) {
   const meta = await loadMeta();
   const plan = planDemoTitle(body, meta.owners, sub);
   if (!plan.ok) return respond(plan.status, { error: plan.error });
-  await writeMeta(titleMapWith(meta.titles, plan.key, plan.title), meta.owners);
-  return respond(200, { key: plan.key, title: plan.title });
+  const repos = plan.repoSet ? repoMapWith(meta.repos, plan.key, plan.repo) : (meta.repos || {});
+  await writeMeta(titleMapWith(meta.titles, plan.key, plan.title), meta.owners, repos);
+  return respond(200, { key: plan.key, title: plan.title, repo: repos[plan.key] || "" });
 }
 
 async function removeDemo(event) {
@@ -109,7 +112,7 @@ async function removeDemo(event) {
   if (!plan.ok) return respond(plan.status, { error: plan.error });
   await client.send(new DeleteObjectCommand({ Bucket: PUBLIC_BUCKET, Key: plan.key }));
   const next = metaWithout(meta, plan.key);
-  await writeMeta(next.titles, next.owners);
+  await writeMeta(next.titles, next.owners, next.repos);
   return respond(200, { key: plan.key });
 }
 
@@ -118,16 +121,16 @@ async function loadMeta() {
     const res = await client.send(new GetObjectCommand({ Bucket: PUBLIC_BUCKET, Key: DEMO_TITLES_KEY }));
     return readDemoMeta(await res.Body.transformToString());
   } catch (err) {
-    if (isMissing(err)) return { titles: {}, owners: {} };
+    if (isMissing(err)) return { titles: {}, owners: {}, repos: {} };
     throw err;
   }
 }
 
-async function writeMeta(titles, owners) {
+async function writeMeta(titles, owners, repos = {}) {
   await client.send(new PutObjectCommand({
     Bucket: PUBLIC_BUCKET,
     Key: DEMO_TITLES_KEY,
-    Body: JSON.stringify({ titles, owners }),
+    Body: JSON.stringify({ titles, owners, repos }),
     ContentType: "application/json",
   }));
 }
@@ -148,7 +151,7 @@ async function createUpload(event) {
   }
   const key = demoObjectKey(plan.filename, new Date(), randomBytes(4).toString("hex"));
   const meta = await loadMeta();
-  await writeMeta(meta.titles, ownersWith(meta.owners, key, sub));
+  await writeMeta(meta.titles, ownersWith(meta.owners, key, sub), meta.repos);
   const url = await getSignedUrl(client, new PutObjectCommand({
     Bucket: PUBLIC_BUCKET,
     Key: key,

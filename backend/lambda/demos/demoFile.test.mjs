@@ -10,8 +10,10 @@ import {
   publicDemoUrl,
   readDemoMeta,
   demoNameTaken,
+  demoRepo,
   duplicateDemoMessage,
   metaWithout,
+  repoMapWith,
   titleMapWith,
 } from "./demoFile.mjs";
 
@@ -48,6 +50,10 @@ test("a friendly name can be changed only by the user who added the demo", () =>
   const other = "22222222-2222-4222-8222-222222222222";
   const owners = { [key]: me };
   assert.equal(planDemoTitle({ key, title: "  Northline walkthrough  " }, owners, me).title, "Northline walkthrough");
+  assert.equal(planDemoTitle({ key, title: "", repo: "  https://github.com/example/northline  " }, owners, me).repo, "https://github.com/example/northline");
+  assert.equal(planDemoTitle({ key, title: "Northline" }, owners, me).repoSet, undefined);
+  assert.equal(demoRepo("javascript:alert(1)").startsWith("javascript:"), true);
+  assert.equal(demoRepo("x".repeat(300)).length, 200);
   assert.equal(planDemoTitle({ key, title: "" }, owners, me).title, "");
   assert.equal(planDemoTitle({ key, title: "Taken" }, owners, other).status, 403);
   assert.equal(planDemoTitle({ key, title: "Taken" }, {}, me).status, 403);
@@ -63,9 +69,15 @@ test("a friendly name can be changed only by the user who added the demo", () =>
       [key]: me.toUpperCase(),
       "demos/missing.txt": other,
     },
+    repos: {
+      [key]: " https://github.com/example/northline ",
+      "demos/missing.txt": "skip",
+    },
   }));
   assert.deepEqual(stored.titles, { [key]: "Northline" });
   assert.deepEqual(stored.owners, { [key]: me });
+  assert.deepEqual(stored.repos, { [key]: "https://github.com/example/northline" });
+  assert.deepEqual(repoMapWith(stored.repos, key, ""), {});
   assert.deepEqual(titleMapWith(stored.titles, key, ""), {});
   assert.deepEqual(ownersWith({}, key, me), { [key]: me });
   assert.deepEqual(ownersWith(owners, key, other), owners);
@@ -73,9 +85,14 @@ test("a friendly name can be changed only by the user who added the demo", () =>
   assert.equal(planDemoRemove({ key }, owners, other).status, 403);
   assert.equal(planDemoRemove({ key }, owners, "").error, "Sign in to remove a demo.");
   assert.equal(planDemoRemove({ key: "images/album/a.png" }, owners, me).status, 400);
-  assert.deepEqual(metaWithout({ titles: { [key]: "Northline", other: "Stay" }, owners }, key), {
+  assert.deepEqual(metaWithout({
+    titles: { [key]: "Northline", other: "Stay" },
+    owners,
+    repos: { [key]: "https://github.com/example/northline" },
+  }, key), {
     titles: { other: "Stay" },
     owners: {},
+    repos: {},
   });
 });
 

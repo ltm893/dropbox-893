@@ -1,6 +1,7 @@
 export const DEMO_PREFIX = "demos/";
 export const DEMO_TITLES_KEY = "demos/_titles.json";
 export const DEMO_TITLE_MAX = 80;
+export const DEMO_REPO_MAX = 200;
 const IMAGE_PDF_MAX = 30 * 1024 * 1024;
 const MP4_MAX = 200 * 1024 * 1024;
 
@@ -95,6 +96,11 @@ export function demoTitle(value) {
   return cleaned.slice(0, DEMO_TITLE_MAX);
 }
 
+export function demoRepo(value) {
+  const cleaned = String(value ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
+  return cleaned.slice(0, DEMO_REPO_MAX);
+}
+
 export function demoOwnerId(value) {
   const id = String(value || "").trim();
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return "";
@@ -114,8 +120,12 @@ export function readDemoMeta(text) {
   const rawOwners = parsed?.owners && typeof parsed.owners === "object" && !Array.isArray(parsed.owners)
     ? parsed.owners
     : {};
+  const rawRepos = parsed?.repos && typeof parsed.repos === "object" && !Array.isArray(parsed.repos)
+    ? parsed.repos
+    : {};
   const titles = {};
   const owners = {};
+  const repos = {};
   for (const [key, value] of Object.entries(rawTitles)) {
     if (!demoViewFromKey("bucket", "us-east-1", key, 0, "")) continue;
     const title = demoTitle(value);
@@ -126,12 +136,24 @@ export function readDemoMeta(text) {
     const owner = demoOwnerId(value);
     if (owner) owners[key] = owner;
   }
-  return { titles, owners };
+  for (const [key, value] of Object.entries(rawRepos)) {
+    if (!demoViewFromKey("bucket", "us-east-1", key, 0, "")) continue;
+    const repo = demoRepo(value);
+    if (repo) repos[key] = repo;
+  }
+  return { titles, owners, repos };
 }
 
 export function titleMapWith(titles, key, title) {
   const next = { ...(titles || {}) };
   if (title) next[key] = title;
+  else delete next[key];
+  return next;
+}
+
+export function repoMapWith(repos, key, repo) {
+  const next = { ...(repos || {}) };
+  if (repo) next[key] = repo;
   else delete next[key];
   return next;
 }
@@ -173,7 +195,12 @@ export function planDemoTitle(body, owners, userId) {
     "You can only name a demo you added.",
   );
   if (!decision.ok) return decision;
-  return { ...decision, title: demoTitle(body?.title) };
+  const plan = { ...decision, title: demoTitle(body?.title) };
+  if (body && Object.prototype.hasOwnProperty.call(body, "repo")) {
+    plan.repo = demoRepo(body.repo);
+    plan.repoSet = true;
+  }
+  return plan;
 }
 
 export function planDemoRemove(body, owners, userId) {
@@ -189,9 +216,11 @@ export function planDemoRemove(body, owners, userId) {
 export function metaWithout(meta, key) {
   const titles = { ...(meta?.titles || {}) };
   const owners = { ...(meta?.owners || {}) };
+  const repos = { ...(meta?.repos || {}) };
   delete titles[key];
   delete owners[key];
-  return { titles, owners };
+  delete repos[key];
+  return { titles, owners, repos };
 }
 
 export function demoViewFromKey(bucket, region, key, size, lastModified) {
@@ -214,5 +243,6 @@ export function demoViewFromKey(bucket, region, key, size, lastModified) {
     lastModified: when,
     title: "",
     owner: "",
+    repo: "",
   };
 }
