@@ -31,4 +31,14 @@ export const config = {
 
   // Top-level shared folders auto-created at bucket root; remove blocked, empty allowed.
   reservedSharedPrefixes: ["Music/", "Photos/", "Videos/"],
+
+  // Power BI embed for the Pumps page. Leave clientSecret blank to skip the route.
+  // GET /pumps/embed uses the same Cognito authorizer as /files.
+  pumpsEmbed: {
+    tenantId: "",
+    clientId: "",
+    clientSecret: "",
+    workspaceId: "",
+    reportId: "",
+  },
 };
